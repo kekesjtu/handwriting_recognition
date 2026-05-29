@@ -1,0 +1,19 @@
+"""Handwriting recognition package."""
+
+from .config import (
+    DEFAULT_CHECKPOINT,
+    DEFAULT_CLASSES,
+    DEFAULT_DATA_SOURCE,
+    DEFAULT_EMNIST_CASE,
+    DEFAULT_EMNIST_SPLIT,
+    IMAGE_SIZE,
+)
+
+__all__ = [
+    "DEFAULT_CHECKPOINT",
+    "DEFAULT_CLASSES",
+    "DEFAULT_DATA_SOURCE",
+    "DEFAULT_EMNIST_CASE",
+    "DEFAULT_EMNIST_SPLIT",
+    "IMAGE_SIZE",
+]

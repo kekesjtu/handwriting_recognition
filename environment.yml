@@ -1,0 +1,12 @@
+name: pytorch_env
+channels:
+  - pytorch
+  - nvidia
+  - defaults
+dependencies:
+  - python>=3.10
+  - pytorch
+  - torchvision
+  - numpy
+  - pillow
+  - pip
