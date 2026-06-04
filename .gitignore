@@ -3,5 +3,6 @@ __pycache__/
 models/smoke_test.pt
 emnist_orientation*_debug.png
 data/emnist/
+data/mnist/
 data/user_samples/*
 !data/user_samples/.gitkeep

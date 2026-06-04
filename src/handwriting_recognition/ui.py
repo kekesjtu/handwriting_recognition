@@ -7,38 +7,62 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from .config import CANVAS_SIZE, DEFAULT_CHECKPOINT, DEFAULT_CLASSES, USER_SAMPLE_DIR
+from .config import (
+    CANVAS_SIZE,
+    DEFAULT_DIGIT_CHECKPOINT,
+    DEFAULT_DIGIT_CLASSES,
+    DEFAULT_UPPERLETTER_CHECKPOINT,
+    DEFAULT_UPPERLETTER_CLASSES,
+    USER_SAMPLE_DIR,
+)
 from .inference import Recognizer
 from .sample_io import save_sample
 from .strokes import Stroke, Strokes, normalize_canvas_point, prune_close_points
+
+TASK_LABELS = {"letters": "大写字母", "digits": "数字"}
+TASK_BY_LABEL = {label: task for task, label in TASK_LABELS.items()}
 
 
 class HandwritingApp:
     """Desktop UI for drawing, predicting and saving handwritten samples."""
 
-    def __init__(self, root: tk.Tk, checkpoint: Path, sample_dir: Path, device: str = "auto") -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        letter_checkpoint: Path,
+        digit_checkpoint: Path,
+        sample_dir: Path,
+        device: str = "auto",
+    ) -> None:
         self.root = root
-        self.checkpoint = checkpoint
+        self.checkpoints = {"letters": letter_checkpoint, "digits": digit_checkpoint}
         self.sample_dir = sample_dir
+        self.device = device
         self.canvas_size = CANVAS_SIZE
         self.strokes: Strokes = []
         self.current_stroke: Stroke = []
         self.last_pixel: tuple[int, int] | None = None
 
         self.root.title("Handwriting Recognition")
-        self.root.geometry("860x520")
-        self.root.minsize(760, 500)
+        self.root.geometry("900x540")
+        self.root.minsize(800, 520)
 
+        self.current_task = "letters"
+        self.recognizers: dict[str, Recognizer | None] = {}
         self.recognizer: Recognizer | None = None
         self.classes: tuple[str, ...] = tuple()
-        self._load_model(device)
+        self._load_model(self.current_task)
         self._build_layout()
 
-    def _load_model(self, device: str) -> None:
-        if not self.checkpoint.exists():
-            return
-        self.recognizer = Recognizer(self.checkpoint, device=device)
-        self.classes = self.recognizer.classes
+    def _default_classes(self, task: str) -> tuple[str, ...]:
+        return DEFAULT_DIGIT_CLASSES if task == "digits" else DEFAULT_UPPERLETTER_CLASSES
+
+    def _load_model(self, task: str) -> None:
+        if task not in self.recognizers:
+            checkpoint = self.checkpoints[task]
+            self.recognizers[task] = Recognizer(checkpoint, device=self.device) if checkpoint.exists() else None
+        self.recognizer = self.recognizers[task]
+        self.classes = self.recognizer.classes if self.recognizer is not None else self._default_classes(task)
 
     def _build_layout(self) -> None:
         self.root.columnconfigure(0, weight=0)
@@ -68,26 +92,41 @@ class HandwritingApp:
         panel.grid(row=0, column=1, sticky="nsew")
         panel.columnconfigure(0, weight=1)
 
+        self.task_var = tk.StringVar(value=TASK_LABELS[self.current_task])
         self.prediction_var = tk.StringVar(value="-")
         self.confidence_var = tk.StringVar(value="0.0%")
         self.status_var = tk.StringVar(value=self._initial_status())
         self.label_var = tk.StringVar()
-        self.label_options = self.classes or DEFAULT_CLASSES
+        self.label_options = self.classes
 
-        ttk.Label(panel, textvariable=self.prediction_var, font=("Segoe UI", 72, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Label(panel, textvariable=self.confidence_var, font=("Segoe UI", 14)).grid(row=1, column=0, sticky="w", pady=(0, 18))
+        mode_row = ttk.Frame(panel)
+        mode_row.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        mode_row.columnconfigure(1, weight=1)
+        ttk.Label(mode_row, text="识别模式").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.task_combo = ttk.Combobox(
+            mode_row,
+            textvariable=self.task_var,
+            values=tuple(TASK_BY_LABEL),
+            state="readonly",
+            width=12,
+        )
+        self.task_combo.grid(row=0, column=1, sticky="ew")
+        self.task_combo.bind("<<ComboboxSelected>>", self._on_task_change)
+
+        ttk.Label(panel, textvariable=self.prediction_var, font=("Segoe UI", 72, "bold")).grid(row=1, column=0, sticky="w")
+        ttk.Label(panel, textvariable=self.confidence_var, font=("Segoe UI", 14)).grid(row=2, column=0, sticky="w", pady=(0, 18))
 
         self.result_box = tk.Listbox(panel, height=8, font=("Consolas", 13), activestyle="none")
-        self.result_box.grid(row=2, column=0, sticky="nsew", pady=(0, 16))
+        self.result_box.grid(row=3, column=0, sticky="nsew", pady=(0, 16))
 
         button_row = ttk.Frame(panel)
-        button_row.grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        button_row.grid(row=4, column=0, sticky="ew", pady=(0, 12))
         button_row.columnconfigure((0, 1), weight=1)
         ttk.Button(button_row, text="识别", command=self.recognize).grid(row=0, column=0, sticky="ew", padx=(0, 6))
         ttk.Button(button_row, text="清空", command=self.clear).grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         sample_row = ttk.Frame(panel)
-        sample_row.grid(row=4, column=0, sticky="ew", pady=(0, 10))
+        sample_row.grid(row=5, column=0, sticky="ew", pady=(0, 10))
         sample_row.columnconfigure(1, weight=1)
         ttk.Label(sample_row, text="标签").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.label_combo = ttk.Combobox(
@@ -100,15 +139,25 @@ class HandwritingApp:
         self.label_combo.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         ttk.Button(sample_row, text="保存样本", command=self.save_current_sample).grid(row=0, column=2, sticky="e")
 
-        ttk.Label(panel, textvariable=self.status_var, wraplength=330, foreground="#4b5563").grid(row=5, column=0, sticky="ew")
+        ttk.Label(panel, textvariable=self.status_var, wraplength=350, foreground="#4b5563").grid(row=6, column=0, sticky="ew")
 
         self.root.bind("<Return>", lambda _event: self.recognize())
         self.root.bind("<Escape>", lambda _event: self.clear())
 
     def _initial_status(self) -> str:
+        checkpoint = self.checkpoints[self.current_task]
         if self.recognizer is None:
-            return f"未找到模型: {self.checkpoint}"
-        return f"模型已加载: {self.checkpoint}"
+            return f"未找到{TASK_LABELS[self.current_task]}模型: {checkpoint}"
+        return f"{TASK_LABELS[self.current_task]}模型已加载: {checkpoint}"
+
+    def _on_task_change(self, _event: tk.Event) -> None:
+        selected_label = self.task_var.get()
+        self.current_task = TASK_BY_LABEL[selected_label]
+        self._load_model(self.current_task)
+        self.label_options = self.classes
+        self.label_var.set("")
+        self.label_combo.configure(values=self.label_options)
+        self.clear()
 
     def _on_press(self, event: tk.Event) -> None:
         point = normalize_canvas_point(event.x, event.y, self.canvas_size, self.canvas_size)
@@ -138,7 +187,8 @@ class HandwritingApp:
             self.status_var.set("画布为空")
             return
         if self.recognizer is None:
-            self.status_var.set(f"未找到模型，请先训练: python train.py --output {self.checkpoint}")
+            task_arg = "digits" if self.current_task == "digits" else "letters"
+            self.status_var.set(f"未找到模型，请先训练: python train.py --task {task_arg}")
             return
 
         predictions = self.recognizer.predict_strokes(self.strokes, top_k=6)
@@ -181,7 +231,8 @@ class HandwritingApp:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch the handwriting recognition UI.")
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
+    parser.add_argument("--letter-checkpoint", type=Path, default=DEFAULT_UPPERLETTER_CHECKPOINT)
+    parser.add_argument("--digit-checkpoint", type=Path, default=DEFAULT_DIGIT_CHECKPOINT)
     parser.add_argument("--sample-dir", type=Path, default=USER_SAMPLE_DIR)
     parser.add_argument("--device", type=str, default="auto")
     return parser.parse_args()
@@ -190,7 +241,13 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     root = tk.Tk()
-    HandwritingApp(root, checkpoint=args.checkpoint, sample_dir=args.sample_dir, device=args.device)
+    HandwritingApp(
+        root,
+        letter_checkpoint=args.letter_checkpoint,
+        digit_checkpoint=args.digit_checkpoint,
+        sample_dir=args.sample_dir,
+        device=args.device,
+    )
     root.mainloop()
 
 

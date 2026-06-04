@@ -1,4 +1,4 @@
-"""Training entry point for the handwriting recognizer."""
+"""Training entry point for uppercase-letter and digit recognizers."""
 
 from __future__ import annotations
 
@@ -8,40 +8,39 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from torch.utils.data import ConcatDataset, DataLoader
+from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 from .config import (
-    DEFAULT_CHECKPOINT,
-    DEFAULT_CLASSES,
-    DEFAULT_DATA_SOURCE,
-    DEFAULT_EMNIST_CASE,
-    DEFAULT_EMNIST_SPLIT,
+    DEFAULT_DIGIT_CHECKPOINT,
+    DEFAULT_DIGIT_CLASSES,
+    DEFAULT_TASK,
+    DEFAULT_UPPERLETTER_CHECKPOINT,
+    DEFAULT_UPPERLETTER_CLASSES,
     EMNIST_DIR,
     IMAGE_SIZE,
+    MNIST_DIR,
     USER_SAMPLE_DIR,
 )
 from .emnist_data import build_emnist_dataset
+from .mnist_data import build_mnist_dataset
 from .model import HandwritingCNN, count_parameters
-from .synthetic_data import SyntheticHandwritingDataset
 from .user_data import StrokeJsonDataset
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train a handwritten uppercase character recognizer.")
+    parser = argparse.ArgumentParser(description="Train a handwritten uppercase-letter or digit recognizer.")
+    parser.add_argument("--task", choices=("letters", "digits"), default=DEFAULT_TASK)
     parser.add_argument("--epochs", type=int, default=12)
-    parser.add_argument("--samples-per-class", type=int, default=250)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--classes", type=str, default="".join(DEFAULT_CLASSES))
+    parser.add_argument("--classes", type=str, default=None)
     parser.add_argument("--image-size", type=int, default=IMAGE_SIZE)
     parser.add_argument("--device", type=str, default="auto", help="auto, cpu, cuda, cuda:0 ...")
     parser.add_argument("--num-workers", type=int, default=0)
-    parser.add_argument("--output", type=Path, default=DEFAULT_CHECKPOINT)
-    parser.add_argument("--data-source", choices=("synthetic", "emnist", "mixed"), default=DEFAULT_DATA_SOURCE)
+    parser.add_argument("--output", type=Path, default=None)
+
     parser.add_argument("--emnist-root", type=Path, default=EMNIST_DIR)
-    parser.add_argument("--emnist-split", choices=("byclass", "letters"), default=DEFAULT_EMNIST_SPLIT)
-    parser.add_argument("--emnist-case", choices=("uppercase", "lowercase", "merged"), default=DEFAULT_EMNIST_CASE)
     parser.add_argument(
         "--download-emnist",
         action=argparse.BooleanOptionalAction,
@@ -50,6 +49,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--emnist-limit-per-class", type=int, default=None)
     parser.add_argument("--no-emnist-orientation-fix", action="store_true")
+
+    parser.add_argument("--mnist-root", type=Path, default=MNIST_DIR)
+    parser.add_argument(
+        "--download-mnist",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Download MNIST automatically when it is missing. Use --no-download-mnist for offline runs.",
+    )
+    parser.add_argument("--mnist-limit-per-class", type=int, default=None)
+
     parser.add_argument("--user-data", type=Path, default=USER_SAMPLE_DIR)
     parser.add_argument("--user-repeats", type=int, default=20)
     parser.add_argument("--no-user-data", action="store_true")
@@ -62,55 +71,61 @@ def resolve_device(device_name: str) -> torch.device:
     return torch.device(device_name)
 
 
-def build_dataloaders(args: argparse.Namespace, classes: tuple[str, ...]) -> tuple[DataLoader, DataLoader, int]:
-    train_datasets = []
+def resolve_task_defaults(args: argparse.Namespace) -> tuple[tuple[str, ...], Path, str]:
+    if args.task == "digits":
+        classes = tuple(args.classes.strip()) if args.classes else DEFAULT_DIGIT_CLASSES
+        return classes, args.output or DEFAULT_DIGIT_CHECKPOINT, "mnist"
 
-    if args.data_source in {"synthetic", "mixed"}:
-        train_datasets.append(
-            SyntheticHandwritingDataset(
-                classes=classes,
-                samples_per_class=args.samples_per_class,
-                image_size=args.image_size,
-                seed=args.seed,
-                augment=True,
-            )
-        )
+    classes = tuple(args.classes.strip().upper()) if args.classes else DEFAULT_UPPERLETTER_CLASSES
+    return classes, args.output or DEFAULT_UPPERLETTER_CHECKPOINT, "emnist"
 
-    if args.data_source in {"emnist", "mixed"}:
-        train_datasets.append(
-            build_emnist_dataset(
-                train=True,
-                classes=classes,
-                root=args.emnist_root,
-                split=args.emnist_split,
-                case=args.emnist_case,
-                download=args.download_emnist,
-                limit_per_class=args.emnist_limit_per_class,
-                orientation_fix=not args.no_emnist_orientation_fix,
-            )
-        )
-        val_dataset = build_emnist_dataset(
-            train=False,
-            classes=classes,
-            root=args.emnist_root,
-            split=args.emnist_split,
-            case=args.emnist_case,
-            download=args.download_emnist,
-            limit_per_class=None,
-            orientation_fix=not args.no_emnist_orientation_fix,
-        )
+
+def build_upperletter_datasets(args: argparse.Namespace, classes: tuple[str, ...]) -> tuple[Dataset, Dataset]:
+    train_dataset = build_emnist_dataset(
+        train=True,
+        classes=classes,
+        root=args.emnist_root,
+        download=args.download_emnist,
+        limit_per_class=args.emnist_limit_per_class,
+        orientation_fix=not args.no_emnist_orientation_fix,
+    )
+    val_dataset = build_emnist_dataset(
+        train=False,
+        classes=classes,
+        root=args.emnist_root,
+        download=args.download_emnist,
+        limit_per_class=None,
+        orientation_fix=not args.no_emnist_orientation_fix,
+    )
+    return train_dataset, val_dataset
+
+
+def build_digit_datasets(args: argparse.Namespace, classes: tuple[str, ...]) -> tuple[Dataset, Dataset]:
+    train_dataset = build_mnist_dataset(
+        train=True,
+        classes=classes,
+        root=args.mnist_root,
+        download=args.download_mnist,
+        limit_per_class=args.mnist_limit_per_class,
+    )
+    val_dataset = build_mnist_dataset(
+        train=False,
+        classes=classes,
+        root=args.mnist_root,
+        download=args.download_mnist,
+        limit_per_class=None,
+    )
+    return train_dataset, val_dataset
+
+
+def build_dataloaders(
+    args: argparse.Namespace,
+    classes: tuple[str, ...],
+) -> tuple[DataLoader, DataLoader, int]:
+    if args.task == "digits":
+        train_dataset, val_dataset = build_digit_datasets(args, classes)
     else:
-        val_dataset = SyntheticHandwritingDataset(
-            classes=classes,
-            samples_per_class=max(40, args.samples_per_class // 5),
-            image_size=args.image_size,
-            seed=args.seed + 12345,
-            augment=True,
-        )
-
-    if not train_datasets:
-        raise ValueError("No training dataset selected")
-    train_dataset = train_datasets[0] if len(train_datasets) == 1 else ConcatDataset(train_datasets)
+        train_dataset, val_dataset = build_upperletter_datasets(args, classes)
 
     user_count = 0
     if not args.no_user_data:
@@ -120,7 +135,7 @@ def build_dataloaders(args: argparse.Namespace, classes: tuple[str, ...]) -> tup
             image_size=args.image_size,
             repeats=args.user_repeats,
             seed=args.seed + 777,
-            augment=True,
+            augment=False,
         )
         user_count = len(user_dataset.files)
         if user_count:
@@ -193,7 +208,7 @@ def evaluate(model: nn.Module, loader: DataLoader, criterion: nn.Module, device:
 
 def main() -> None:
     args = parse_args()
-    classes = tuple(args.classes.strip().upper())
+    classes, output, data_source = resolve_task_defaults(args)
     if not classes:
         raise ValueError("--classes must not be empty")
 
@@ -205,13 +220,16 @@ def main() -> None:
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
+    print(f"Task: {args.task}")
     print(f"Device: {device}")
     print(f"Classes: {''.join(classes)}")
-    print(f"Data source: {args.data_source}")
-    if args.data_source in {"emnist", "mixed"}:
+    print(f"Data source: {data_source}")
+    if args.task == "letters":
         print(f"EMNIST root: {args.emnist_root}")
-        print(f"EMNIST split: {args.emnist_split}")
-        print(f"EMNIST case: {args.emnist_case}")
+        print("EMNIST split: byclass")
+        print("EMNIST case: uppercase-only")
+    if args.task == "digits":
+        print(f"MNIST root: {args.mnist_root}")
     print(f"Image size: {args.image_size}x{args.image_size}")
     print(f"Train batches: {len(train_loader)}, validation batches: {len(val_loader)}")
     print(f"User samples: {user_count}")
@@ -242,7 +260,7 @@ def main() -> None:
             f"val_loss={val_loss:.4f} val_acc={val_accuracy:.3f}"
         )
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
         "model_state": best_state,
         "classes": list(classes),
@@ -250,12 +268,13 @@ def main() -> None:
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "best_val_accuracy": best_accuracy,
         "history": history,
-        "train_config": vars(args),
+        "train_config": {**vars(args), "classes": "".join(classes), "output": output, "data_source": data_source},
     }
-    torch.save(checkpoint, args.output)
-    print(f"Saved checkpoint: {args.output}")
+    torch.save(checkpoint, output)
+    print(f"Saved checkpoint: {output}")
     print(f"Best validation accuracy: {best_accuracy:.3f}")
 
 
 if __name__ == "__main__":
     main()
+

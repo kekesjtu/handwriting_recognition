@@ -7,7 +7,15 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
-from .config import DEFAULT_CHECKPOINT, IMAGE_SIZE
+from .config import (
+    DEFAULT_CHECKPOINT,
+    DEFAULT_DIGIT_CLASSES,
+    DIGIT_RENDER_PADDING,
+    DIGIT_RENDER_THICKNESS,
+    IMAGE_SIZE,
+    LETTER_RENDER_PADDING,
+    LETTER_RENDER_THICKNESS,
+)
 from .model import HandwritingCNN
 from .render import render_strokes
 from .strokes import Strokes
@@ -36,6 +44,10 @@ class Recognizer:
             return torch.device("cuda" if torch.cuda.is_available() else "cpu")
         return torch.device(device)
 
+    @property
+    def is_digit_model(self) -> bool:
+        return set(self.classes).issubset(set(DEFAULT_DIGIT_CLASSES))
+
     def predict_tensor(self, image: torch.Tensor, top_k: int = 5) -> list[dict[str, float | str]]:
         """Predict from a [1, H, W] or [H, W] tensor."""
         if image.dim() == 2:
@@ -55,7 +67,19 @@ class Recognizer:
 
     def predict_strokes(self, strokes: Strokes, top_k: int = 5) -> list[dict[str, float | str]]:
         """Rasterize normalized strokes and return top-k predictions."""
-        image = render_strokes(strokes, image_size=self.image_size, thickness=0.047, normalize=True)
+        if self.is_digit_model:
+            thickness = DIGIT_RENDER_THICKNESS
+            padding = DIGIT_RENDER_PADDING
+        else:
+            thickness = LETTER_RENDER_THICKNESS
+            padding = LETTER_RENDER_PADDING
+        image = render_strokes(
+            strokes,
+            image_size=self.image_size,
+            thickness=thickness,
+            padding=padding,
+            normalize=True,
+        )
         return self.predict_tensor(image, top_k=top_k)
 
 
