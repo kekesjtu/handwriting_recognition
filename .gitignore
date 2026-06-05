@@ -1,10 +1,10 @@
 __pycache__/
 *.py[cod]
 models/smoke_test.pt
-emnist_orientation*_debug.png
 data/emnist/
 data/mnist/
 data/user_samples/*
 !data/user_samples/.gitkeep
 /REPORT.md
 /REPORT.pdf
+picture/
