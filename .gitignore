@@ -6,5 +6,5 @@ data/emnist/
 data/mnist/
 data/user_samples/*
 !data/user_samples/.gitkeep
-./REPORT.md
-./REPORT.pdf
+/REPORT.md
+/REPORT.pdf
